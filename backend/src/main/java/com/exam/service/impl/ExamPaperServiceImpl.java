@@ -38,8 +38,9 @@ public class ExamPaperServiceImpl extends ServiceImpl<ExamPaperMapper, ExamPaper
     @Override
     @Transactional
     public ExamPaper generatePaper(ExamPaperGenerateDTO generateDTO, Long creatorId) {
-        List<Long> allQuestionIds = new ArrayList<>();
+        Set<Long> selectedQuestionIds = new HashSet<>();
         int totalQuestionCount = 0;
+        int calculatedTotalScore = 0;
 
         for (var rule : generateDTO.getQuestionRules()) {
             LambdaQueryWrapper<Question> wrapper = new LambdaQueryWrapper<>();
@@ -56,19 +57,35 @@ public class ExamPaperServiceImpl extends ServiceImpl<ExamPaperMapper, ExamPaper
 
             List<Question> questions = questionMapper.selectList(wrapper);
             
-            if (questions.size() < rule.getCount()) {
-                throw new RuntimeException("题库中符合条件的题目不足，需要" + rule.getCount() + "道，实际只有" + questions.size() + "道");
+            // 过滤掉已选中的题目
+            List<Question> availableQuestions = questions.stream()
+                    .filter(q -> !selectedQuestionIds.contains(q.getId()))
+                    .collect(Collectors.toList());
+            
+            if (availableQuestions.size() < rule.getCount()) {
+                throw new RuntimeException("题库中符合条件的题目不足，需要" + rule.getCount() + "道，实际只有" + availableQuestions.size() + "道");
             }
 
-            Collections.shuffle(questions);
-            List<Question> selectedQuestions = questions.subList(0, rule.getCount());
+            Collections.shuffle(availableQuestions);
+            List<Question> selectedQuestions = availableQuestions.subList(0, rule.getCount());
             
             for (Question q : selectedQuestions) {
-                allQuestionIds.add(q.getId());
+                selectedQuestionIds.add(q.getId());
             }
             totalQuestionCount += rule.getCount();
+            
+            // 计算总分
+            if (rule.getScorePerQuestion() != null) {
+                calculatedTotalScore += rule.getScorePerQuestion() * rule.getCount();
+            }
         }
 
+        // 检查总分是否匹配
+        if (calculatedTotalScore > 0 && calculatedTotalScore != generateDTO.getTotalScore()) {
+            throw new RuntimeException("题目总分计算错误，预期" + generateDTO.getTotalScore() + "分，实际" + calculatedTotalScore + "分");
+        }
+
+        List<Long> allQuestionIds = new ArrayList<>(selectedQuestionIds);
         Collections.shuffle(allQuestionIds);
 
         ExamPaper paper = new ExamPaper();
@@ -96,7 +113,20 @@ public class ExamPaperServiceImpl extends ServiceImpl<ExamPaperMapper, ExamPaper
             return new ArrayList<>();
         }
 
-        return questionMapper.selectBatchIds(questionIds);
+        // 按照存储的顺序返回题目
+        List<Question> questions = questionMapper.selectBatchIds(questionIds);
+        Map<Long, Question> questionMap = questions.stream()
+                .collect(Collectors.toMap(Question::getId, q -> q));
+        
+        List<Question> orderedQuestions = new ArrayList<>();
+        for (Long id : questionIds) {
+            Question q = questionMap.get(id);
+            if (q != null) {
+                orderedQuestions.add(q);
+            }
+        }
+        
+        return orderedQuestions;
     }
 
     @Override
@@ -121,7 +151,7 @@ public class ExamPaperServiceImpl extends ServiceImpl<ExamPaperMapper, ExamPaper
     }
 
     private Question shuffleOptions(Question question) {
-        if (question.getQuestionType() == 1 && question.getOptions() != null) {
+        if ((question.getQuestionType() == 1 || question.getQuestionType() == 2) && question.getOptions() != null) {
             try {
                 JSONArray options = JSON.parseArray(question.getOptions());
                 String answer = question.getAnswer();
@@ -137,15 +167,15 @@ public class ExamPaperServiceImpl extends ServiceImpl<ExamPaperMapper, ExamPaper
                 Collections.shuffle(optionList);
                 
                 JSONArray shuffledOptions = new JSONArray();
-                String newAnswer = "";
+                StringBuilder newAnswer = new StringBuilder();
                 for (int i = 0; i < optionList.size(); i++) {
                     Map<String, Object> opt = optionList.get(i);
                     String newLabel = String.valueOf((char) ('A' + i));
                     shuffledOptions.add(newLabel + "." + opt.get("content"));
                     
                     String originalLabel = String.valueOf((char) ('A' + (int) opt.get("originalIndex")));
-                    if (answer.equals(originalLabel)) {
-                        newAnswer = newLabel;
+                    if (answer.contains(originalLabel)) {
+                        newAnswer.append(newLabel);
                     }
                 }
                 
@@ -154,7 +184,7 @@ public class ExamPaperServiceImpl extends ServiceImpl<ExamPaperMapper, ExamPaper
                 copy.setQuestionType(question.getQuestionType());
                 copy.setContent(question.getContent());
                 copy.setOptions(shuffledOptions.toJSONString());
-                copy.setAnswer(newAnswer);
+                copy.setAnswer(newAnswer.toString());
                 copy.setAnalysis(question.getAnalysis());
                 copy.setDifficulty(question.getDifficulty());
                 copy.setKnowledgePoint(question.getKnowledgePoint());
