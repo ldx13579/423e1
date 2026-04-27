@@ -90,8 +90,9 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     @Transactional
     public Boolean addQuestion(QuestionDTO questionDTO, Long creatorId) {
         String contentHash = HashUtils.generateContentHash(questionDTO.getContent());
+        String simHash = HashUtils.simHash(questionDTO.getContent());
         
-        Map<String, Object> duplicateResult = checkDuplicateOptimized(questionDTO.getContent(), contentHash, null);
+        Map<String, Object> duplicateResult = checkDuplicateOptimized(questionDTO.getContent(), contentHash, simHash, null);
         if ((boolean) duplicateResult.getOrDefault("hasDuplicate", false)) {
             throw new RuntimeException("检测到相似题目，请检查是否重复添加");
         }
@@ -101,6 +102,7 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         question.setCreatorId(creatorId);
         question.setAuditStatus(Question.AUDIT_STATUS_PENDING);
         question.setContentHash(contentHash);
+        question.setSimHash(simHash);
         
         boolean saved = save(question);
         
@@ -122,8 +124,9 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         }
 
         String contentHash = HashUtils.generateContentHash(questionDTO.getContent());
+        String simHash = HashUtils.simHash(questionDTO.getContent());
         
-        Map<String, Object> duplicateResult = checkDuplicateOptimized(questionDTO.getContent(), contentHash, questionDTO.getId());
+        Map<String, Object> duplicateResult = checkDuplicateOptimized(questionDTO.getContent(), contentHash, simHash, questionDTO.getId());
         if ((boolean) duplicateResult.getOrDefault("hasDuplicate", false)) {
             throw new RuntimeException("检测到相似题目，请检查是否重复");
         }
@@ -131,6 +134,7 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         Question newQuestion = new Question();
         BeanUtils.copyProperties(questionDTO, newQuestion);
         newQuestion.setContentHash(contentHash);
+        newQuestion.setSimHash(simHash);
         
         boolean updated = updateById(newQuestion);
         
@@ -294,7 +298,7 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         workbook.close();
     }
 
-    private Map<String, Object> checkDuplicateOptimized(String content, String contentHash, Long excludeQuestionId) {
+    private Map<String, Object> checkDuplicateOptimized(String content, String contentHash, String simHash, Long excludeQuestionId) {
         Map<String, Object> result = new HashMap<>();
         result.put("hasDuplicate", false);
         result.put("duplicates", new ArrayList<>());
@@ -303,13 +307,13 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
             return result;
         }
 
-        LambdaQueryWrapper<Question> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(Question::getContentHash, contentHash);
+        LambdaQueryWrapper<Question> exactWrapper = new LambdaQueryWrapper<>();
+        exactWrapper.eq(Question::getContentHash, contentHash);
         if (excludeQuestionId != null) {
-            wrapper.ne(Question::getId, excludeQuestionId);
+            exactWrapper.ne(Question::getId, excludeQuestionId);
         }
         
-        List<Question> exactMatches = questionMapper.selectList(wrapper);
+        List<Question> exactMatches = questionMapper.selectList(exactWrapper);
         
         if (!exactMatches.isEmpty()) {
             List<Map<String, Object>> duplicates = new ArrayList<>();
@@ -326,7 +330,61 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
             return result;
         }
 
-        return checkDuplicate(content, excludeQuestionId);
+        return checkDuplicateWithSimHash(content, simHash, excludeQuestionId);
+    }
+
+    private Map<String, Object> checkDuplicateWithSimHash(String content, String simHash, Long excludeQuestionId) {
+        Map<String, Object> result = new HashMap<>();
+        result.put("hasDuplicate", false);
+        result.put("duplicates", new ArrayList<>());
+        
+        if (!StringUtils.hasText(content) || !StringUtils.hasText(simHash)) {
+            return checkDuplicate(content, excludeQuestionId);
+        }
+
+        LambdaQueryWrapper<Question> wrapper = new LambdaQueryWrapper<>();
+        wrapper.isNotNull(Question::getSimHash);
+        if (excludeQuestionId != null) {
+            wrapper.ne(Question::getId, excludeQuestionId);
+        }
+        
+        List<Question> allQuestions = questionMapper.selectList(wrapper);
+        List<Question> candidates = new ArrayList<>();
+        
+        for (Question q : allQuestions) {
+            if (!StringUtils.hasText(q.getSimHash())) continue;
+            
+            int distance = HashUtils.hammingDistance(simHash, q.getSimHash());
+            if (distance <= HAMMING_THRESHOLD) {
+                candidates.add(q);
+            }
+        }
+        
+        if (candidates.isEmpty()) {
+            return result;
+        }
+        
+        List<Map<String, Object>> duplicates = new ArrayList<>();
+        for (Question q : candidates) {
+            if (!StringUtils.hasText(q.getContent())) continue;
+            
+            double similarity = TextSimilarityUtils.calculateCombinedSimilarity(content, q.getContent());
+            if (similarity >= DUPLICATE_THRESHOLD) {
+                Map<String, Object> dupInfo = new HashMap<>();
+                dupInfo.put("questionId", q.getId());
+                dupInfo.put("content", q.getContent());
+                dupInfo.put("similarity", similarity);
+                duplicates.add(dupInfo);
+            }
+        }
+        
+        if (!duplicates.isEmpty()) {
+            result.put("hasDuplicate", true);
+            result.put("duplicates", duplicates);
+            result.put("threshold", DUPLICATE_THRESHOLD);
+        }
+        
+        return result;
     }
 
     @Override

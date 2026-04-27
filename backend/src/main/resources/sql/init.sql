@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS question (
     id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '题目ID',
     question_type TINYINT NOT NULL COMMENT '题目类型:1单选,2多选,3判断,4填空,5主观',
     content TEXT NOT NULL COMMENT '题目内容',
-    content_hash VARCHAR(64) COMMENT '题目内容哈希值(用于查重优化)',
+    content_hash VARCHAR(64) COMMENT '题目内容MD5哈希值(用于精确查重)',
+    sim_hash VARCHAR(32) COMMENT '题目内容SimHash值(用于相似查重预筛)',
     options TEXT COMMENT '选项(JSON数组格式)',
     answer TEXT NOT NULL COMMENT '参考答案',
     analysis TEXT COMMENT '解析',
@@ -101,7 +102,8 @@ CREATE TABLE IF NOT EXISTS question (
     INDEX idx_difficulty (difficulty),
     INDEX idx_audit_status (audit_status),
     INDEX idx_creator_id (creator_id),
-    INDEX idx_content_hash (content_hash)
+    INDEX idx_content_hash (content_hash),
+    INDEX idx_sim_hash (sim_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='题目表';
 
 -- 题目审核日志表

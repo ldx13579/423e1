@@ -27,6 +27,8 @@ public class Question {
     
     private String contentHash;
     
+    private String simHash;
+    
     private Long creatorId;
     
     private Integer auditStatus;

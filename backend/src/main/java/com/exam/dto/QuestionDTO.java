@@ -29,8 +29,6 @@ public class QuestionDTO {
     
     private List<Long> tagIds;
     
-    private String knowledgeTags;
-    
     private Long creatorId;
     
     private Integer auditStatus;
