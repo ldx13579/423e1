@@ -25,7 +25,17 @@ public class Question {
     
     private String knowledgePoint;
     
+    private String knowledgeTags;
+    
     private Long creatorId;
+    
+    private Integer auditStatus;
+    
+    private Long auditorId;
+    
+    private LocalDateTime auditTime;
+    
+    private String auditRemark;
     
     @TableLogic
     private Integer deleted;
@@ -35,4 +45,8 @@ public class Question {
     
     @TableField(fill = FieldFill.INSERT_UPDATE)
     private LocalDateTime updateTime;
+    
+    public static final int AUDIT_STATUS_PENDING = 0;
+    public static final int AUDIT_STATUS_PASSED = 1;
+    public static final int AUDIT_STATUS_REJECTED = 2;
 }

@@ -4,6 +4,7 @@ import lombok.Data;
 
 import javax.validation.constraints.NotBlank;
 import javax.validation.constraints.NotNull;
+import java.util.List;
 
 @Data
 public class QuestionDTO {
@@ -26,5 +27,11 @@ public class QuestionDTO {
     
     private String knowledgePoint;
     
+    private List<Long> tagIds;
+    
+    private String knowledgeTags;
+    
     private Long creatorId;
+    
+    private Integer auditStatus;
 }

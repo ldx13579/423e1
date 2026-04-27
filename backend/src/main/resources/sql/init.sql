@@ -31,6 +31,34 @@ CREATE TABLE IF NOT EXISTS sys_user (
     INDEX idx_student_id (student_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户表';
 
+-- 知识点标签表
+CREATE TABLE IF NOT EXISTS knowledge_tag (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '标签ID',
+    tag_name VARCHAR(100) NOT NULL COMMENT '标签名称',
+    description VARCHAR(255) COMMENT '描述',
+    parent_id BIGINT DEFAULT 0 COMMENT '父标签ID',
+    sort_order INT DEFAULT 0 COMMENT '排序',
+    creator_id BIGINT COMMENT '创建者ID',
+    deleted TINYINT DEFAULT 0 COMMENT '是否删除',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    INDEX idx_parent_id (parent_id),
+    INDEX idx_sort_order (sort_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识点标签表';
+
+-- 题目-标签关联表
+CREATE TABLE IF NOT EXISTS question_tag_rel (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '关联ID',
+    question_id BIGINT NOT NULL COMMENT '题目ID',
+    tag_id BIGINT NOT NULL COMMENT '标签ID',
+    deleted TINYINT DEFAULT 0 COMMENT '是否删除',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    UNIQUE KEY uk_question_tag (question_id, tag_id),
+    INDEX idx_question_id (question_id),
+    INDEX idx_tag_id (tag_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='题目-标签关联表';
+
 -- 题目表
 CREATE TABLE IF NOT EXISTS question (
     id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '题目ID',
@@ -41,14 +69,52 @@ CREATE TABLE IF NOT EXISTS question (
     analysis TEXT COMMENT '解析',
     difficulty TINYINT DEFAULT 1 COMMENT '难度:1-5',
     knowledge_point VARCHAR(100) COMMENT '知识点',
+    knowledge_tags TEXT COMMENT '知识点标签ID列表(JSON数组)',
     creator_id BIGINT COMMENT '创建者ID',
+    audit_status TINYINT DEFAULT 0 COMMENT '审核状态:0待审核,1通过,2拒绝',
+    auditor_id BIGINT COMMENT '审核人ID',
+    audit_time DATETIME COMMENT '审核时间',
+    audit_remark VARCHAR(500) COMMENT '审核备注',
     deleted TINYINT DEFAULT 0 COMMENT '是否删除',
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     INDEX idx_question_type (question_type),
     INDEX idx_knowledge_point (knowledge_point),
-    INDEX idx_difficulty (difficulty)
+    INDEX idx_difficulty (difficulty),
+    INDEX idx_audit_status (audit_status),
+    INDEX idx_creator_id (creator_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='题目表';
+
+-- 题目审核日志表
+CREATE TABLE IF NOT EXISTS question_audit_log (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '日志ID',
+    question_id BIGINT NOT NULL COMMENT '题目ID',
+    audit_status TINYINT NOT NULL COMMENT '审核状态',
+    auditor_id BIGINT COMMENT '审核人ID',
+    auditor_name VARCHAR(50) COMMENT '审核人姓名',
+    remark VARCHAR(500) COMMENT '审核备注',
+    deleted TINYINT DEFAULT 0 COMMENT '是否删除',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    INDEX idx_question_id (question_id),
+    INDEX idx_auditor_id (auditor_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='题目审核日志表';
+
+-- 题目修改历史表
+CREATE TABLE IF NOT EXISTS question_history (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '历史记录ID',
+    question_id BIGINT NOT NULL COMMENT '题目ID',
+    operation_type VARCHAR(20) COMMENT '操作类型:新增,修改,删除',
+    before_content TEXT COMMENT '修改前内容(JSON)',
+    after_content TEXT COMMENT '修改后内容(JSON)',
+    change_summary VARCHAR(500) COMMENT '修改摘要',
+    operator_id BIGINT COMMENT '操作人ID',
+    operator_name VARCHAR(50) COMMENT '操作人姓名',
+    deleted TINYINT DEFAULT 0 COMMENT '是否删除',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    INDEX idx_question_id (question_id),
+    INDEX idx_operator_id (operator_id),
+    INDEX idx_create_time (create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='题目修改历史表';
 
 -- 试卷表
 CREATE TABLE IF NOT EXISTS exam_paper (
@@ -110,15 +176,26 @@ INSERT INTO sys_role (role_name, role_code, description) VALUES
 INSERT INTO sys_user (username, password, nickname, role_id) VALUES
 ('admin', '$2a$10$N.zmdr9k7uOCQb376NoUnuTJ8iAt6Z5EHsM8lE9lBOsl7iAt6Z5E', '系统管理员', 1);
 
--- 初始化示例题目
-INSERT INTO question (question_type, content, options, answer, analysis, difficulty, knowledge_point, creator_id) VALUES
-(1, 'Java中，以下哪个是基本数据类型？', '["A.String","B.int","C.ArrayList","D.HashMap"]', 'B', 'int是Java的八大基本数据类型之一，String是引用类型', 1, 'Java基础', 1),
-(1, 'Java中，哪个关键字用于定义常量？', '["A.const","B.final","C.static","D.constant"]', 'B', 'Java中使用final关键字定义常量，const是保留字未使用', 1, 'Java基础', 1),
-(3, 'Java是一种面向对象的编程语言。', NULL, '对', 'Java是纯面向对象的编程语言，一切皆对象', 1, 'Java基础', 1),
-(3, 'Java中的接口可以实例化对象。', NULL, '错', '接口是抽象的，不能直接实例化，需要通过实现类来实例化', 2, 'Java基础', 1),
-(4, 'Java中，用____关键字定义类。', NULL, 'class', '使用class关键字来定义一个类', 1, 'Java基础', 1),
-(4, 'Java中，main方法的返回类型是____。', NULL, 'void', 'main方法是程序入口，返回类型为void', 2, 'Java基础', 1),
-(1, 'MySQL中，用于删除表的语句是？', '["A.DROP TABLE","B.DELETE TABLE","C.REMOVE TABLE","D.CLEAR TABLE"]', 'A', '使用DROP TABLE语句删除整个表结构', 1, '数据库', 1),
-(1, 'SQL中，哪个关键字用于去重？', '["A.UNIQUE","B.DISTINCT","C.DIFFERENT","D.SEPARATE"]', 'B', '使用DISTINCT关键字去除查询结果中的重复记录', 1, '数据库', 1),
-(3, 'SELECT * FROM table 会查询表中的所有列。', NULL, '对', '*代表通配符，查询所有列', 1, '数据库', 1),
-(4, 'SQL中，用于更新数据的关键字是____。', NULL, 'UPDATE', '使用UPDATE语句更新表中的数据', 1, '数据库', 1);
+-- 初始化知识点标签
+INSERT INTO knowledge_tag (tag_name, description, parent_id, sort_order, creator_id) VALUES
+('Java基础', 'Java编程语言基础知识点', 0, 1, 1),
+('Java面向对象', 'Java面向对象编程', 0, 2, 1),
+('Java集合', 'Java集合框架', 0, 3, 1),
+('Java异常', 'Java异常处理', 0, 4, 1),
+('Java多线程', 'Java多线程编程', 0, 5, 1),
+('MySQL基础', 'MySQL数据库基础', 0, 6, 1),
+('MySQL查询', 'MySQL查询语句', 0, 7, 1),
+('SQL语法', '标准SQL语法', 0, 8, 1);
+
+-- 初始化示例题目 (审核状态: 1=已通过)
+INSERT INTO question (question_type, content, options, answer, analysis, difficulty, knowledge_point, knowledge_tags, creator_id, audit_status) VALUES
+(1, 'Java中，以下哪个是基本数据类型？', '["A.String","B.int","C.ArrayList","D.HashMap"]', 'B', 'int是Java的八大基本数据类型之一，String是引用类型', 1, 'Java基础', '[1]', 1, 1),
+(1, 'Java中，哪个关键字用于定义常量？', '["A.const","B.final","C.static","D.constant"]', 'B', 'Java中使用final关键字定义常量，const是保留字未使用', 1, 'Java基础', '[1]', 1, 1),
+(3, 'Java是一种面向对象的编程语言。', NULL, '对', 'Java是纯面向对象的编程语言，一切皆对象', 1, 'Java基础', '[2]', 1, 1),
+(3, 'Java中的接口可以实例化对象。', NULL, '错', '接口是抽象的，不能直接实例化，需要通过实现类来实例化', 2, 'Java基础', '[2]', 1, 1),
+(4, 'Java中，用____关键字定义类。', NULL, 'class', '使用class关键字来定义一个类', 1, 'Java基础', '[1]', 1, 1),
+(4, 'Java中，main方法的返回类型是____。', NULL, 'void', 'main方法是程序入口，返回类型为void', 2, 'Java基础', '[1]', 1, 1),
+(1, 'MySQL中，用于删除表的语句是？', '["A.DROP TABLE","B.DELETE TABLE","C.REMOVE TABLE","D.CLEAR TABLE"]', 'A', '使用DROP TABLE语句删除整个表结构', 1, '数据库', '[6]', 1, 1),
+(1, 'SQL中，哪个关键字用于去重？', '["A.UNIQUE","B.DISTINCT","C.DIFFERENT","D.SEPARATE"]', 'B', '使用DISTINCT关键字去除查询结果中的重复记录', 1, '数据库', '[8]', 1, 1),
+(3, 'SELECT * FROM table 会查询表中的所有列。', NULL, '对', '*代表通配符，查询所有列', 1, '数据库', '[8]', 1, 1),
+(4, 'SQL中，用于更新数据的关键字是____。', NULL, 'UPDATE', '使用UPDATE语句更新表中的数据', 1, '数据库', '[8]', 1, 1);
