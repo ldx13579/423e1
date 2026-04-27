@@ -17,7 +17,7 @@ public interface QuestionService extends IService<Question> {
     
     Boolean updateQuestion(QuestionDTO questionDTO, Long operatorId);
     
-    Boolean deleteQuestion(Long id);
+    Boolean deleteQuestion(Long id, Long operatorId);
     
     List<Question> getRandomQuestions(Integer questionType, String knowledgePoint, Integer difficulty, Integer count);
     

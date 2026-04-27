@@ -25,7 +25,7 @@ public class Question {
     
     private String knowledgePoint;
     
-    private String knowledgeTags;
+    private String contentHash;
     
     private Long creatorId;
     

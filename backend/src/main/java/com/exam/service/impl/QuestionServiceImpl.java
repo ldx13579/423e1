@@ -8,7 +8,9 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.exam.dto.QuestionDTO;
 import com.exam.entity.*;
 import com.exam.mapper.*;
+import com.exam.service.NotificationService;
 import com.exam.service.QuestionService;
+import com.exam.utils.HashUtils;
 import com.exam.utils.TextSimilarityUtils;
 import lombok.RequiredArgsConstructor;
 import org.apache.poi.ss.usermodel.*;
@@ -37,8 +39,10 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     private final QuestionHistoryMapper questionHistoryMapper;
     private final QuestionAuditLogMapper questionAuditLogMapper;
     private final UserMapper userMapper;
+    private final NotificationService notificationService;
 
     private static final double DUPLICATE_THRESHOLD = 0.85;
+    private static final int HAMMING_THRESHOLD = 10;
 
     @Override
     public Page<Question> getPage(Integer pageNum, Integer pageSize, Integer questionType, String knowledgePoint, Integer difficulty, Integer auditStatus, List<Long> tagIds) {
@@ -59,33 +63,35 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         }
         wrapper.orderByDesc(Question::getCreateTime);
         
-        Page<Question> resultPage = questionMapper.selectPage(page, wrapper);
-        
         if (!CollectionUtils.isEmpty(tagIds)) {
-            List<Question> filteredQuestions = resultPage.getRecords().stream()
-                    .filter(q -> hasAnyTag(q.getId(), tagIds))
-                    .collect(Collectors.toList());
-            resultPage.setRecords(filteredQuestions);
-            resultPage.setTotal(filteredQuestions.size());
+            List<Long> questionIds = getQuestionIdsByTags(tagIds);
+            if (CollectionUtils.isEmpty(questionIds)) {
+                page.setRecords(new ArrayList<>());
+                page.setTotal(0);
+                return page;
+            }
+            wrapper.in(Question::getId, questionIds);
         }
         
-        return resultPage;
+        return questionMapper.selectPage(page, wrapper);
     }
 
-    private boolean hasAnyTag(Long questionId, List<Long> tagIds) {
-        if (CollectionUtils.isEmpty(tagIds) || questionId == null) {
-            return true;
-        }
+    private List<Long> getQuestionIdsByTags(List<Long> tagIds) {
         LambdaQueryWrapper<QuestionTagRel> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(QuestionTagRel::getQuestionId, questionId)
-               .in(QuestionTagRel::getTagId, tagIds);
-        return questionTagRelMapper.selectCount(wrapper) > 0;
+        wrapper.in(QuestionTagRel::getTagId, tagIds);
+        List<QuestionTagRel> rels = questionTagRelMapper.selectList(wrapper);
+        return rels.stream()
+                .map(QuestionTagRel::getQuestionId)
+                .distinct()
+                .collect(Collectors.toList());
     }
 
     @Override
     @Transactional
     public Boolean addQuestion(QuestionDTO questionDTO, Long creatorId) {
-        Map<String, Object> duplicateResult = checkDuplicate(questionDTO.getContent(), null);
+        String contentHash = HashUtils.generateContentHash(questionDTO.getContent());
+        
+        Map<String, Object> duplicateResult = checkDuplicateOptimized(questionDTO.getContent(), contentHash, null);
         if ((boolean) duplicateResult.getOrDefault("hasDuplicate", false)) {
             throw new RuntimeException("检测到相似题目，请检查是否重复添加");
         }
@@ -94,10 +100,7 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         BeanUtils.copyProperties(questionDTO, question);
         question.setCreatorId(creatorId);
         question.setAuditStatus(Question.AUDIT_STATUS_PENDING);
-        
-        if (questionDTO.getTagIds() != null && !questionDTO.getTagIds().isEmpty()) {
-            question.setKnowledgeTags(JSON.toJSONString(questionDTO.getTagIds()));
-        }
+        question.setContentHash(contentHash);
         
         boolean saved = save(question);
         
@@ -118,17 +121,16 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
             throw new RuntimeException("题目不存在");
         }
 
-        Map<String, Object> duplicateResult = checkDuplicate(questionDTO.getContent(), questionDTO.getId());
+        String contentHash = HashUtils.generateContentHash(questionDTO.getContent());
+        
+        Map<String, Object> duplicateResult = checkDuplicateOptimized(questionDTO.getContent(), contentHash, questionDTO.getId());
         if ((boolean) duplicateResult.getOrDefault("hasDuplicate", false)) {
             throw new RuntimeException("检测到相似题目，请检查是否重复");
         }
 
         Question newQuestion = new Question();
         BeanUtils.copyProperties(questionDTO, newQuestion);
-        
-        if (questionDTO.getTagIds() != null && !questionDTO.getTagIds().isEmpty()) {
-            newQuestion.setKnowledgeTags(JSON.toJSONString(questionDTO.getTagIds()));
-        }
+        newQuestion.setContentHash(contentHash);
         
         boolean updated = updateById(newQuestion);
         
@@ -146,11 +148,13 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
 
     @Override
     @Transactional
-    public Boolean deleteQuestion(Long id) {
+    public Boolean deleteQuestion(Long id, Long operatorId) {
         Question question = getById(id);
         if (question == null) {
             return false;
         }
+        
+        saveHistory(question, "删除", question, operatorId);
         
         deleteQuestionTags(id);
         
@@ -186,16 +190,19 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     @Transactional
     public void importFromExcel(MultipartFile file, Long creatorId) throws Exception {
         List<Question> questions = parseExcel(file);
-        List<DuplicateCheckResult> duplicates = batchCheckDuplicate(questions);
         
-        if (!duplicates.isEmpty()) {
-            StringBuilder sb = new StringBuilder("检测到以下重复题目：\n");
-            for (DuplicateCheckResult dup : duplicates) {
-                sb.append(String.format("题目: %s (相似度: %.0f%%)\n", 
-                    dup.getOriginalContent().substring(0, Math.min(30, dup.getOriginalContent().length())),
-                    dup.getSimilarity() * 100));
+        for (Question question : questions) {
+            String contentHash = HashUtils.generateContentHash(question.getContent());
+            question.setContentHash(contentHash);
+            
+            Map<String, Object> duplicateResult = checkDuplicateOptimized(question.getContent(), contentHash, null);
+            if ((boolean) duplicateResult.getOrDefault("hasDuplicate", false)) {
+                List<Map<String, Object>> duplicates = (List<Map<String, Object>>) duplicateResult.get("duplicates");
+                if (!duplicates.isEmpty()) {
+                    Map<String, Object> firstDup = duplicates.get(0);
+                    throw new RuntimeException("检测到重复题目: " + question.getContent().substring(0, Math.min(30, question.getContent().length())) + "... 相似度: " + String.format("%.0f%%", (double) firstDup.get("similarity") * 100));
+                }
             }
-            throw new RuntimeException(sb.toString());
         }
         
         for (Question question : questions) {
@@ -285,6 +292,41 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
 
         workbook.write(response.getOutputStream());
         workbook.close();
+    }
+
+    private Map<String, Object> checkDuplicateOptimized(String content, String contentHash, Long excludeQuestionId) {
+        Map<String, Object> result = new HashMap<>();
+        result.put("hasDuplicate", false);
+        result.put("duplicates", new ArrayList<>());
+        
+        if (!StringUtils.hasText(content)) {
+            return result;
+        }
+
+        LambdaQueryWrapper<Question> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(Question::getContentHash, contentHash);
+        if (excludeQuestionId != null) {
+            wrapper.ne(Question::getId, excludeQuestionId);
+        }
+        
+        List<Question> exactMatches = questionMapper.selectList(wrapper);
+        
+        if (!exactMatches.isEmpty()) {
+            List<Map<String, Object>> duplicates = new ArrayList<>();
+            for (Question q : exactMatches) {
+                Map<String, Object> dupInfo = new HashMap<>();
+                dupInfo.put("questionId", q.getId());
+                dupInfo.put("content", q.getContent());
+                dupInfo.put("similarity", 1.0);
+                duplicates.add(dupInfo);
+            }
+            result.put("hasDuplicate", true);
+            result.put("duplicates", duplicates);
+            result.put("threshold", DUPLICATE_THRESHOLD);
+            return result;
+        }
+
+        return checkDuplicate(content, excludeQuestionId);
     }
 
     @Override
@@ -399,9 +441,35 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
             log.setAuditorName(auditorName);
             log.setRemark(remark);
             questionAuditLogMapper.insert(log);
+            
+            sendAuditNotification(question, auditStatus, remark, auditorName);
         }
         
         return updated;
+    }
+
+    private void sendAuditNotification(Question question, Integer auditStatus, String remark, String auditorName) {
+        Long creatorId = question.getCreatorId();
+        if (creatorId == null) {
+            return;
+        }
+        
+        String title = "题目审核结果通知";
+        String statusText = auditStatus == Question.AUDIT_STATUS_PASSED ? "已通过" : "已拒绝";
+        String content = String.format("您提交的题目（ID: %d）审核%s。审核人: %s。%s",
+            question.getId(),
+            statusText,
+            auditorName != null ? auditorName : "系统",
+            StringUtils.hasText(remark) ? "审核备注: " + remark : "");
+        
+        notificationService.sendNotification(
+            creatorId,
+            title,
+            content,
+            Notification.TYPE_AUDIT,
+            "QUESTION",
+            question.getId()
+        );
     }
 
     @Override
@@ -505,16 +573,22 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         history.setOperationType(operationType);
         history.setOperatorId(operatorId);
         
-        User user = userMapper.selectById(operatorId);
-        if (user != null) {
-            history.setOperatorName(user.getNickname() != null ? user.getNickname() : user.getUsername());
+        if (operatorId != null) {
+            User user = userMapper.selectById(operatorId);
+            if (user != null) {
+                history.setOperatorName(user.getNickname() != null ? user.getNickname() : user.getUsername());
+            }
         }
         
         if (oldQuestion != null) {
             history.setBeforeContent(JSON.toJSONString(oldQuestion));
         }
         
-        history.setAfterContent(JSON.toJSONString(question));
+        if ("删除".equals(operationType)) {
+            history.setAfterContent(null);
+        } else {
+            history.setAfterContent(JSON.toJSONString(question));
+        }
         
         if ("修改".equals(operationType) && oldQuestion != null) {
             StringBuilder changeSummary = new StringBuilder();

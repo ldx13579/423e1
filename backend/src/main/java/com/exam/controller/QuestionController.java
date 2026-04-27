@@ -72,9 +72,11 @@ public class QuestionController {
     }
 
     @DeleteMapping("/delete/{id}")
-    public Result<Boolean> deleteQuestion(@PathVariable Long id) {
+    public Result<Boolean> deleteQuestion(@PathVariable Long id,
+                                           @RequestHeader("Authorization") String token) {
         try {
-            Boolean result = questionService.deleteQuestion(id);
+            Long userId = jwtUtils.getUserIdFromToken(token.replace("Bearer ", ""));
+            Boolean result = questionService.deleteQuestion(id, userId);
             return Result.success("删除成功", result);
         } catch (RuntimeException e) {
             return Result.error(e.getMessage());
